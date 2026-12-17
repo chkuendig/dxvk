@@ -32,8 +32,8 @@ jobs:
           base=a6764047e587178283fcde4073ae6e1410af594f
           git merge-base --is-ancestor "$base" HEAD
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$base")"
-          cmake -S rc-glslang -B shader-build -GNinja -DCMAKE_BUILD_TYPE=Release             -DENABLE_OPT=OFF -DGLSLANG_TESTS=OFF
-          cmake --build shader-build --target glslang-standalone -j 3
+          cmake -S rc-glslang -B shader-build -GNinja -DCMAKE_BUILD_TYPE=Release             -DENABLE_OPT=OFF
+          cmake --build shader-build --target glslangValidator -j 3
           export PATH="$PWD/shader-build/StandAlone:$PATH"
           cat > rc-pe64-flags.txt <<'FLAGS'
           [built-in options]
