@@ -667,6 +667,10 @@ namespace dxvk {
      * from one thread at a time, external libraries need
      * to lock the queue before submitting command buffers.
      */
+    VkResult enqueueExternal(const DxvkExternalBatch& batch) {
+      return m_submissionQueue.enqueueExternal(batch);
+    }
+
     void lockSubmission() {
       m_submissionQueue.synchronize();
       m_submissionQueue.lockDeviceQueue();

@@ -3816,7 +3816,8 @@ namespace dxvk {
     }
     
     if (riid == __uuidof(IDXGIVkInteropDevice)
-     || riid == __uuidof(IDXGIVkInteropDevice1)) {
+     || riid == __uuidof(IDXGIVkInteropDevice1)
+     || (sizeof(void*) == 8 && riid == __uuidof(IDXGIVkInteropSubmission1))) {
       *ppvObject = ref(&m_d3d11Interop);
       return S_OK;
     }

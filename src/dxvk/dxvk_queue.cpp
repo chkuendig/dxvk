@@ -37,6 +37,13 @@ namespace dxvk {
     m_submitThread.join();
     m_finishThread.join();
 
+    // Both workers are stopped. Entries never submitted or never observed
+    // complete receive a loss retirement outside all queue locks.
+    while (!m_submitQueue.empty())
+      m_submitQueue.pop();
+    while (!m_finishQueue.empty())
+      m_finishQueue.pop();
+
     vk->vkDestroySemaphore(vk->device(), m_semaphores.graphics, nullptr);
     vk->vkDestroySemaphore(vk->device(), m_semaphores.transfer, nullptr);
   }
@@ -75,6 +82,24 @@ namespace dxvk {
 
     m_submitQueue.push(std::move(entry));
     m_appendCond.notify_all();
+  }
+
+
+  VkResult DxvkSubmissionQueue::enqueueExternal(const DxvkExternalBatch& batch) {
+    std::lock_guard<dxvk::mutex> lock(m_mutex);
+
+    if (m_stopped.load() || m_lastError.load() != VK_SUCCESS)
+      return VK_ERROR_DEVICE_LOST;
+
+    if (m_externalCount == MaxExternalBatches)
+      return VK_NOT_READY;
+
+    // Allocate the FIFO slot before taking ownership of the payload.
+    m_submitQueue.emplace();
+    m_submitQueue.back().external = DxvkExternalWork(batch);
+    m_externalCount++;
+    m_appendCond.notify_all();
+    return VK_SUCCESS;
   }
 
 
@@ -147,9 +172,15 @@ namespace dxvk {
         entry = std::move(m_submitQueue.front());
       }
 
+      const bool external = bool(entry.external);
+      const bool measure = external && entry.external.measure();
+      const auto lockStart = measure ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+
       // Submit command buffer to device
       if (m_lastError != VK_ERROR_DEVICE_LOST) {
         std::lock_guard<dxvk::mutex> lock(m_mutexQueue);
+        const uint64_t lockWait = measure ? std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now() - lockStart).count() : 0;
 
         if (m_callback)
           m_callback(true);
@@ -165,6 +196,36 @@ namespace dxvk {
           entry.result = entry.submit.cmdList->submit(
             m_semaphores, m_timelines, trackedSubmitId);
           entry.timelines = m_timelines;
+        } else if (external) {
+          entry.result = m_lastError == VK_ERROR_DEVICE_LOST
+            ? VK_ERROR_DEVICE_LOST : VkResult(entry.external.execute(lockWait));
+
+          if (entry.result == VK_SUCCESS) {
+            // The callback uses native Vulkan handles. Append the ordinary
+            // DXVK timeline signal via DXVK's own client Vulkan dispatch.
+            // The finish thread observes GPU completion for this FIFO entry.
+            uint64_t timeline = m_timelines.graphics + 1;
+            VkSemaphoreSubmitInfo signal = { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
+            signal.semaphore = m_semaphores.graphics;
+            signal.value = timeline;
+            signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+
+            VkSubmitInfo2 batch = { VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
+            batch.signalSemaphoreInfoCount = 1;
+            batch.pSignalSemaphoreInfos = &signal;
+            auto vk = m_device->vkd();
+            entry.result = vk->vkQueueSubmit2(m_device->queues().graphics.queueHandle, 1, &batch, VK_NULL_HANDLE);
+
+            if (entry.result == VK_SUCCESS) {
+              m_timelines.graphics = timeline;
+              entry.timelines = m_timelines;
+            }
+          }
+
+          // Later FIFO entries can rely on the release/acquire. Once its
+          // submission or completion marker fails, stop feeding that queue.
+          if (entry.result != VK_SUCCESS)
+            m_lastError.store(VK_ERROR_DEVICE_LOST);
         } else if (entry.present.presenter != nullptr) {
           if (entry.latency.tracker)
             entry.latency.tracker->notifyQueuePresentBegin(entry.latency.frameId);
@@ -191,6 +252,9 @@ namespace dxvk {
 
       if (entry.status)
         entry.status->result = entry.result;
+
+      if (external && entry.result != VK_SUCCESS)
+        entry.external.retire(entry.result);
       
       // On success, pass it on to the queue thread
       { std::unique_lock<dxvk::mutex> lock(m_mutex);
@@ -202,10 +266,16 @@ namespace dxvk {
           m_finishQueue.push(std::move(entry));
         } else {
           Logger::err(str::format("DxvkSubmissionQueue: Command submission failed: ", entry.result));
-          m_lastError = entry.result;
+          if (external) {
+            m_externalCount--;
+            m_finishCond.notify_all();
+          }
+          else {
+            m_lastError = entry.result;
 
-          if (m_lastError != VK_ERROR_DEVICE_LOST)
-            m_device->waitForIdle();
+            if (m_lastError != VK_ERROR_DEVICE_LOST)
+              m_device->waitForIdle();
+          }
         }
 
         m_submitQueue.pop();
@@ -244,7 +314,8 @@ namespace dxvk {
       DxvkSubmitEntry entry = std::move(m_finishQueue.front());
       lock.unlock();
       
-      if (entry.submit.cmdList != nullptr) {
+      const bool external = bool(entry.external);
+      if (entry.submit.cmdList != nullptr || external) {
         VkResult status = m_lastError.load();
 
         if (status != VK_ERROR_DEVICE_LOST) {
@@ -265,7 +336,11 @@ namespace dxvk {
             entry.latency.tracker->notifyGpuExecutionEnd(entry.latency.frameId);
         }
 
-        if (status != VK_SUCCESS) {
+        if (external) {
+          if (status != VK_SUCCESS)
+            m_lastError.store(VK_ERROR_DEVICE_LOST);
+          entry.external.retire(status);
+        } else if (status != VK_SUCCESS) {
           m_lastError = status;
 
           if (status != VK_ERROR_DEVICE_LOST)
@@ -287,6 +362,8 @@ namespace dxvk {
 
       lock.lock();
       m_finishQueue.pop();
+      if (external)
+        m_externalCount--;
       m_finishCond.notify_all();
       lock.unlock();
 

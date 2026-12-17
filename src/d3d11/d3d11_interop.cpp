@@ -116,6 +116,21 @@ namespace dxvk {
       *pQueueFamilyIndex = queue.queueFamily;
   }
 
+  HRESULT STDMETHODCALLTYPE D3D11VkInterop::EnqueueExternalBatch(const DxvkExternalBatch* pBatch) {
+    if (!pBatch || !pBatch->valid())
+      return E_INVALIDARG;
+
+    try {
+      switch (m_device->GetDXVKDevice()->enqueueExternal(*pBatch)) {
+        case VK_SUCCESS: return S_OK;
+        case VK_NOT_READY: return HRESULT_FROM_WIN32(ERROR_BUSY);
+        default: return DXGI_ERROR_DEVICE_REMOVED;
+      }
+    } catch (const std::bad_alloc&) {
+      return E_OUTOFMEMORY;
+    }
+  }
+
   HRESULT STDMETHODCALLTYPE D3D11VkInterop::CreateTexture2DFromVkImage(
           const D3D11_TEXTURE2D_DESC1 *pDesc,
           VkImage vkImage,

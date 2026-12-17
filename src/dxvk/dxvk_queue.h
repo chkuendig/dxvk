@@ -7,6 +7,7 @@
 #include "../util/thread.h"
 
 #include "dxvk_cmdlist.h"
+#include "dxvk_external_submission.h"
 #include "dxvk_latency.h"
 #include "dxvk_presenter.h"
 
@@ -70,6 +71,7 @@ namespace dxvk {
     DxvkPresentInfo     present;
     DxvkLatencyInfo     latency;
     DxvkTimelineSemaphoreValues timelines;
+    DxvkExternalWork    external;
   };
 
 
@@ -139,6 +141,9 @@ namespace dxvk {
             DxvkLatencyInfo     latencyInfo,
             DxvkSubmitStatus*   status);
     
+    // Bounded, non-draining admission to the same FIFO as submit and present.
+    VkResult enqueueExternal(const DxvkExternalBatch& batch);
+
     /**
      * \brief Synchronizes with one queue submission
      * 
@@ -212,6 +217,8 @@ namespace dxvk {
     dxvk::condition_variable    m_submitCond;
     dxvk::condition_variable    m_finishCond;
 
+    static constexpr uint32_t    MaxExternalBatches = 32;
+    uint32_t                    m_externalCount = 0;
     std::queue<DxvkSubmitEntry> m_submitQueue;
     std::queue<DxvkSubmitEntry> m_finishQueue;
 
