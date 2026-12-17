@@ -2,6 +2,7 @@
 
 #include "dxvk_device.h"
 #include "dxvk_presenter.h"
+#include "dxvk_joint_trace.h"
 
 #include "../wsi/wsi_window.h"
 
@@ -23,6 +24,7 @@ namespace dxvk {
     m_vki(device->instance()->vki()),
     m_vkd(device->vkd()),
     m_surfaceProc(std::move(proc)) {
+    joint::initialize();
     // Only enable FSE if the user explicitly opts in. On Windows, FSE
     // is required to support VRR or HDR, but blocks alt-tabbing or
     // overlapping windows, which breaks a number of games.
@@ -84,10 +86,12 @@ namespace dxvk {
     // Don't acquire more than one image at a time
     VkResult status = VK_SUCCESS;
 
+    auto pendingWait = joint::now();
     m_surfaceCond.wait(lock, [this, &status] {
       status = m_device->getDeviceStatus();
       return !m_presentPending || status < 0;
     });
+    joint::emit(joint::ForegroundSurfaceWait, this, pendingWait, joint::now());
 
     if (status < 0)
       return status;
@@ -103,9 +107,11 @@ namespace dxvk {
 
       waitForSwapchainFence(sync);
 
+      auto firstAcquire = joint::now();
       m_acquireStatus = m_vkd->vkAcquireNextImageKHR(m_vkd->device(),
         m_swapchain, std::numeric_limits<uint64_t>::max(),
         sync.acquire, VK_NULL_HANDLE, &m_imageIndex);
+      joint::emit(joint::ForegroundAcquire, this, firstAcquire, joint::now(), uint64_t(m_acquireStatus));
     }
 
     // This is a normal occurence, but may be useful for
@@ -117,7 +123,9 @@ namespace dxvk {
     // is possible that we do not get a new swap chain here, e.g.
     // because the window is minimized.
     if (m_acquireStatus != VK_SUCCESS || !m_swapchain) {
+      auto recreate = joint::now();
       VkResult vr = recreateSwapChain();
+      joint::emit(joint::Recreate, this, recreate, joint::now(), uint64_t(vr));
 
       if (vr == VK_NOT_READY && hasSwapchain)
         Logger::info("Presenter: Surface does not allow swapchain creation.");
@@ -127,9 +135,11 @@ namespace dxvk {
 
       PresenterSync sync = m_semaphores.at(m_frameIndex);
 
+      auto retryAcquire = joint::now();
       m_acquireStatus = m_vkd->vkAcquireNextImageKHR(m_vkd->device(),
         m_swapchain, std::numeric_limits<uint64_t>::max(),
         sync.acquire, VK_NULL_HANDLE, &m_imageIndex);
+      joint::emit(joint::ForegroundAcquire, this, retryAcquire, joint::now(), uint64_t(m_acquireStatus));
 
       if (m_acquireStatus < 0) {
         Logger::info(str::format("Presenter: Got ", m_acquireStatus, " from fresh swapchain"));
@@ -209,8 +219,12 @@ namespace dxvk {
       fenceInfo.pNext = const_cast<void*>(std::exchange(info.pNext, &fenceInfo));
     }
 
+    auto present = joint::now();
     VkResult status = m_vkd->vkQueuePresentKHR(
       m_device->queues().graphics.queueHandle, &info);
+    auto presented = joint::now();
+    joint::emit(joint::QueuePresent, this, present, presented, frameId, uint64_t(status));
+    joint::emit(joint::PresenterState, this, presented, presented, uint64_t(m_presentMode), m_images.size());
 
     // Maintain valid state if presentation succeeded, even if we want to
     // recreate the swapchain. Spec says that 'queue' operations, i.e. the
@@ -251,14 +265,18 @@ namespace dxvk {
       PresenterSync& nextSync = m_semaphores.at(m_frameIndex);
       waitForSwapchainFence(nextSync);
 
+      auto acquire = joint::now();
       m_acquireStatus = m_vkd->vkAcquireNextImageKHR(m_vkd->device(),
         m_swapchain, std::numeric_limits<uint64_t>::max(),
         nextSync.acquire, VK_NULL_HANDLE, &m_imageIndex);
+      joint::emit(joint::EagerAcquire, this, acquire, joint::now(), frameId, uint64_t(m_acquireStatus));
     }
 
     // Recreate the swapchain on the next acquire, even if we get suboptimal.
     // There is no guarantee that suboptimal state is returned by both functions.
+    auto surfaceWait = joint::now();
     std::lock_guard lock(m_surfaceMutex);
+    joint::emit(joint::PresentSurfaceWait, this, surfaceWait, joint::now());
 
     if (status != VK_SUCCESS) {
       Logger::info(str::format("Presenter: Got ", status, ", recreating swapchain"));
@@ -1261,13 +1279,18 @@ namespace dxvk {
     if (!sync.fenceSignaled)
       return;
 
+    auto wait = joint::now();
     VkResult vr = m_vkd->vkWaitForFences(m_vkd->device(),
       1, &sync.fence, VK_TRUE, ~0ull);
+    joint::emit(joint::FenceWait, this, wait, joint::now(), uint64_t(vr));
 
     if (vr)
       Logger::err(str::format("Presenter: Failed to wait for WSI fence: ", vr));
 
-    if ((vr = m_vkd->vkResetFences(m_vkd->device(), 1, &sync.fence)))
+    auto reset = joint::now();
+    vr = m_vkd->vkResetFences(m_vkd->device(), 1, &sync.fence);
+    joint::emit(joint::FenceReset, this, reset, joint::now(), uint64_t(vr));
+    if (vr)
       Logger::err(str::format("Presenter: Failed to reset WSI fence: ", vr));
 
     sync.fenceSignaled = VK_FALSE;

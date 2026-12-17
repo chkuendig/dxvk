@@ -65,6 +65,7 @@ namespace dxvk {
    */
   struct DxvkSubmitEntry {
     VkResult            result;
+    uint64_t            jointId = 0u;
     DxvkSubmitStatus*   status;
     DxvkSubmitInfo      submit;
     DxvkPresentInfo     present;
@@ -207,6 +208,7 @@ namespace dxvk {
 
     dxvk::mutex                 m_mutex;
     dxvk::mutex                 m_mutexQueue;
+    uint64_t                    m_jointNextEntry = 0;
     
     dxvk::condition_variable    m_appendCond;
     dxvk::condition_variable    m_submitCond;

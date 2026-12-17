@@ -1,5 +1,6 @@
 
 #include "dxvk_cmdlist.h"
+#include "dxvk_joint_trace.h"
 #include "dxvk_device.h"
 
 namespace dxvk {
@@ -80,8 +81,11 @@ namespace dxvk {
 
     VkResult vr = VK_SUCCESS;
 
-    if (!this->isEmpty())
+    if (!this->isEmpty()) {
+      auto begin = joint::now();
       vr = vk->vkQueueSubmit2(queue, 1, &submitInfo, VK_NULL_HANDLE);
+      joint::emit(joint::QueueSubmit, device, begin, joint::now(), frameId, uint64_t(vr));
+    }
 
     this->reset();
     return vr;

@@ -1,5 +1,6 @@
 #include "dxvk_device.h"
 #include "dxvk_queue.h"
+#include "dxvk_joint_trace.h"
 
 namespace dxvk {
   
@@ -7,6 +8,7 @@ namespace dxvk {
   : m_device(device), m_callback(callback),
     m_submitThread([this] () { submitCmdLists(); }),
     m_finishThread([this] () { finishCmdLists(); }) {
+    joint::initialize();
     auto vk = m_device->vkd();
 
     VkSemaphoreTypeCreateInfo semaphoreType = { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO };
@@ -57,6 +59,11 @@ namespace dxvk {
     entry.submit = std::move(submitInfo);
     entry.latency = std::move(latencyInfo);
 
+    auto published = joint::now();
+    if (published) {
+      entry.jointId = ++m_jointNextEntry;
+      joint::emit(joint::EnqueueSubmit, this, published, published, entry.jointId, entry.latency.frameId);
+    }
     m_submitQueue.push(std::move(entry));
     m_appendCond.notify_all();
   }
@@ -73,6 +80,11 @@ namespace dxvk {
     entry.present = std::move(presentInfo);
     entry.latency = std::move(latencyInfo);
 
+    auto published = joint::now();
+    if (published) {
+      entry.jointId = ++m_jointNextEntry;
+      joint::emit(joint::EnqueuePresent, this, published, published, entry.jointId, entry.present.frameId);
+    }
     m_submitQueue.push(std::move(entry));
     m_appendCond.notify_all();
   }
@@ -89,11 +101,17 @@ namespace dxvk {
 
 
   void DxvkSubmissionQueue::synchronize() {
+    auto begin = joint::now();
     std::unique_lock<dxvk::mutex> lock(m_mutex);
-
+    auto acquired = joint::now();
+    auto head = m_submitQueue.empty() ? 0 : m_submitQueue.front().jointId;
+    auto tail = m_jointNextEntry;
     m_submitCond.wait(lock, [this] {
       return m_submitQueue.empty();
     });
+    auto done = joint::now();
+    joint::emit(joint::FifoMutexWait, this, begin, acquired, head, tail);
+    joint::emit(joint::FifoDrain, this, acquired, done, head, m_jointNextEntry);
   }
 
 
@@ -111,18 +129,24 @@ namespace dxvk {
 
 
   void DxvkSubmissionQueue::lockDeviceQueue() {
+    auto begin = joint::now();
     m_mutexQueue.lock();
-
+    auto acquired = joint::now();
     if (m_callback)
       m_callback(true);
+    auto done = joint::now();
+    joint::emit(joint::ExternalMutexWait, this, begin, acquired);
+    joint::emit(joint::ExternalCallback, this, acquired, done);
   }
 
 
   void DxvkSubmissionQueue::unlockDeviceQueue() {
+    auto begin = joint::now();
     if (m_callback)
       m_callback(false);
 
     m_mutexQueue.unlock();
+    joint::emit(joint::ExternalRelease, this, begin, joint::now());
   }
 
 
@@ -134,6 +158,7 @@ namespace dxvk {
 
     while (!m_stopped.load()) {
       DxvkSubmitEntry entry;
+      uint64_t service = 0;
 
       { std::unique_lock<dxvk::mutex> lock(m_mutex);
 
@@ -145,14 +170,21 @@ namespace dxvk {
           return;
 
         entry = std::move(m_submitQueue.front());
+        service = joint::now();
       }
+      uint64_t entryId = entry.jointId;
+      uint64_t acquired = 0;
 
       // Submit command buffer to device
       if (m_lastError != VK_ERROR_DEVICE_LOST) {
+        auto wait = joint::now();
         std::lock_guard<dxvk::mutex> lock(m_mutexQueue);
-
+        acquired = joint::now();
+        joint::emit(joint::WorkerMutexWait, this, wait, acquired, entryId);
         if (m_callback)
           m_callback(true);
+        auto work = joint::now();
+        joint::emit(joint::QueueCallback, this, acquired, work, entryId, 1);
 
         if (entry.submit.cmdList != nullptr) {
           if (entry.latency.tracker) {
@@ -181,14 +213,20 @@ namespace dxvk {
           }
         }
 
+        auto workDone = joint::now();
         if (m_callback)
           m_callback(false);
+        auto aboutToUnlock = joint::now();
+        joint::emit(joint::WorkerWork, this, work, workDone, entryId);
+        joint::emit(joint::QueueCallback, this, workDone, aboutToUnlock, entryId, 0);
       } else {
         // Don't submit anything after device loss
         // so that drivers get a chance to recover
         entry.result = VK_ERROR_DEVICE_LOST;
       }
 
+      joint::emit(joint::WorkerMutexHold, this, acquired, joint::now(), entryId);
+      auto result = entry.result;
       if (entry.status)
         entry.status->result = entry.result;
       
@@ -210,6 +248,8 @@ namespace dxvk {
 
         m_submitQueue.pop();
         m_submitCond.notify_all();
+        auto popped = joint::now();
+        joint::emit(joint::WorkerService, this, service, popped, entryId, uint64_t(result));
       }
 
       // Good time to invoke allocator tasks now since we

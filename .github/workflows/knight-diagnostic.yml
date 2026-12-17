@@ -1,0 +1,65 @@
+name: Knight diagnostic DXVK PE64
+on:
+  push:
+    branches: [diag/knight-joint-20261217]
+permissions:
+  contents: read
+jobs:
+  pe64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    container:
+      image: registry.gitlab.steamos.cloud/proton/steamrt4/sdk/x86_64@sha256:97526b794ce1a9bed5f891084462260b3a02399569f7438a3a57b5a253001db9
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout the RC shader compiler
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: KhronosGroup/glslang
+          ref: df7fec2cfa966919172ee83bfcae6c9c9b3f91b8
+          path: rc-glslang
+          persist-credentials: false
+      - name: Build the RC shader compiler and PE64 components
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/rc-glslang"
+          base=a6764047e587178283fcde4073ae6e1410af594f
+          git merge-base --is-ancestor "$base" HEAD
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$base")"
+          cmake -S rc-glslang -B shader-build -GNinja -DCMAKE_BUILD_TYPE=Release             -DENABLE_OPT=OFF -DGLSLANG_TESTS=OFF
+          cmake --build shader-build --target glslang-standalone -j 3
+          export PATH="$PWD/shader-build/StandAlone:$PATH"
+          cat > rc-pe64-flags.txt <<'FLAGS'
+          [built-in options]
+          c_args = ['-mcmodel=small', '-march=nocona', '-mtune=core-avx2', '-mfpmath=sse', '-O2', '-fwrapv', '-fno-strict-aliasing', '-ggdb', '-ffunction-sections', '-fdata-sections', '-fno-omit-frame-pointer']
+          cpp_args = ['-mcmodel=small', '-march=nocona', '-mtune=core-avx2', '-mfpmath=sse', '-O2', '-fwrapv', '-fno-strict-aliasing', '-ggdb', '-ffunction-sections', '-fdata-sections', '-fno-omit-frame-pointer']
+          FLAGS
+          meson setup build --buildtype=plain --cross-file build-win64.txt --cross-file rc-pe64-flags.txt
+          ninja -C build -j 3 src/d3d11/d3d11.dll src/dxgi/dxgi.dll
+          mkdir artifact
+          for dll in d3d11 dxgi; do
+            cp "build/src/$dll/$dll.dll" artifact/
+            x86_64-w64-mingw32-strip --strip-debug "artifact/$dll.dll"
+            x86_64-w64-mingw32-objdump -p "artifact/$dll.dll" > "artifact/$dll-abi.txt"
+          done
+          git diff --binary "$base" HEAD > artifact/diagnostic.diff
+          cp rc-pe64-flags.txt artifact/
+          {
+            git rev-parse HEAD
+            git -C rc-glslang rev-parse HEAD
+            git submodule status
+            x86_64-w64-mingw32-g++ --version
+            meson --version
+          } > artifact/INPUTS.txt
+          (cd artifact; sha256sum *.dll > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: knight-joint-dxvk-pe64
+          path: artifact/
+          if-no-files-found: error
