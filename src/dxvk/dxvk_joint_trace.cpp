@@ -20,7 +20,7 @@ namespace dxvk::joint {
       volatile LONG64 claimed;
       volatile LONG64 dropped;
       uint64_t origin;
-      uint64_t reserved;
+      volatile LONG64 capture;
     };
 
     struct Record {
@@ -31,6 +31,7 @@ namespace dxvk::joint {
     static_assert(sizeof(Header) == 64 && sizeof(Record) == 64);
     constexpr uint64_t Capacity = (RegionBytes - sizeof(Header)) / sizeof(Record);
     std::atomic<Header*> output = nullptr;
+    std::atomic<Header*> control = nullptr;
 
     uint64_t clock() {
       LARGE_INTEGER value;
@@ -79,11 +80,19 @@ namespace dxvk::joint {
         return;
       auto* header = static_cast<Header*>(MapViewOfFile(
         map, FILE_MAP_WRITE, 0, DWORD(region * RegionBytes), RegionBytes));
+      auto* controlHeader = static_cast<Header*>(MapViewOfFile(
+        map, FILE_MAP_READ, 0, 0, sizeof(Header)));
       CloseHandle(map);
-      if (!header)
+      if (!header || !controlHeader) {
+        if (header)
+          UnmapViewOfFile(header);
+        if (controlHeader)
+          UnmapViewOfFile(controlHeader);
         return;
+      }
       if (InterlockedCompareExchange64(&header->magic, -1, 0)) {
         UnmapViewOfFile(header);
+        UnmapViewOfFile(controlHeader);
         return;
       }
       header->region = region;
@@ -91,6 +100,7 @@ namespace dxvk::joint {
       header->frequency = frequency.QuadPart;
       header->origin = clock();
       InterlockedExchange64(&header->magic, Magic);
+      control.store(controlHeader, std::memory_order_release);
       output.store(header, std::memory_order_release);
     }
   }
@@ -101,7 +111,8 @@ namespace dxvk::joint {
   }
 
   uint64_t now() {
-    return output.load(std::memory_order_relaxed) ? clock() : 0;
+    auto header = control.load(std::memory_order_acquire);
+    return header && header->capture == 1 ? clock() : 0;
   }
 
   void emit(Kind kind, const void* object, uint64_t begin, uint64_t end,
