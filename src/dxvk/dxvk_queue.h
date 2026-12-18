@@ -142,7 +142,7 @@ namespace dxvk {
             DxvkSubmitStatus*   status);
     
     // Bounded, non-draining admission to the same FIFO as submit and present.
-    VkResult enqueueExternal(const DxvkExternalBatch& batch);
+    VkResult enqueueExternal(const DxvkExternalBatch& batch, uint32_t& depth);
 
     /**
      * \brief Synchronizes with one queue submission
@@ -217,8 +217,7 @@ namespace dxvk {
     dxvk::condition_variable    m_submitCond;
     dxvk::condition_variable    m_finishCond;
 
-    static constexpr uint32_t    MaxExternalBatches = 32;
-    uint32_t                    m_externalCount = 0;
+    DxvkExternalDepth            m_externalDepth;
     std::queue<DxvkSubmitEntry> m_submitQueue;
     std::queue<DxvkSubmitEntry> m_finishQueue;
 

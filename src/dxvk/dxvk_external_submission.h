@@ -5,6 +5,27 @@
 
 namespace dxvk {
 
+  // Private callback outcome, never returned by vkQueueSubmit: no native
+  // work was submitted because the bridge suspended a local resource.
+  constexpr int32_t DxvkExternalDeclined = 5; // VK_INCOMPLETE
+
+  inline bool externalSubmissionFailed(int32_t status) {
+    return status != 0 && status != DxvkExternalDeclined;
+  }
+
+  // Called under the FIFO mutex. An entry occupies a slot through its
+  // finish-thread retirement, or until the submit thread declines it.
+  class DxvkExternalDepth {
+  public:
+    uint32_t count() const { return m_count; }
+    bool full() const { return m_count == 32; }
+    uint32_t admitted() { return ++m_count; }
+    void retired() { --m_count; }
+
+  private:
+    uint32_t m_count = 0;
+  };
+
 #ifdef _WIN32
 #define DXVK_EXTERNAL_CALL __stdcall
 #else
@@ -24,7 +45,7 @@ namespace dxvk {
     void (DXVK_EXTERNAL_CALL *retire)(void*, int32_t status);
 
     bool valid() const {
-      return sizeof(void*) == 8 && size == sizeof(*this) && version == 1
+      return sizeof(void*) == 8 && size == sizeof(*this) && version == 2
           && flags <= 1 && reserved == 0 && payload && submit && retire;
     }
   };

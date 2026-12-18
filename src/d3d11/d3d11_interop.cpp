@@ -116,12 +116,12 @@ namespace dxvk {
       *pQueueFamilyIndex = queue.queueFamily;
   }
 
-  HRESULT STDMETHODCALLTYPE D3D11VkInterop::EnqueueExternalBatch(const DxvkExternalBatch* pBatch) {
-    if (!pBatch || !pBatch->valid())
+  HRESULT STDMETHODCALLTYPE D3D11VkInterop::EnqueueExternalBatch(const DxvkExternalBatch* pBatch, uint32_t* pDepth) {
+    if (!pBatch || !pBatch->valid() || !pDepth)
       return E_INVALIDARG;
 
     try {
-      switch (m_device->GetDXVKDevice()->enqueueExternal(*pBatch)) {
+      switch (m_device->GetDXVKDevice()->enqueueExternal(*pBatch, *pDepth)) {
         case VK_SUCCESS: return S_OK;
         case VK_NOT_READY: return HRESULT_FROM_WIN32(ERROR_BUSY);
         default: return DXGI_ERROR_DEVICE_REMOVED;

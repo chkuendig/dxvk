@@ -1,7 +1,7 @@
 name: Knight ordered interop DXVK PE64
 on:
   push:
-    branches: [diag/knight-ordered-interop-20261217]
+    branches: [diag/knight-ordered-recovery-20261218]
 permissions:
   contents: read
 jobs:

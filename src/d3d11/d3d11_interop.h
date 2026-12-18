@@ -8,7 +8,7 @@ namespace dxvk {
 
   class D3D11Device;
   
-  class D3D11VkInterop : public ComObject<IDXGIVkInteropSubmission1> {
+  class D3D11VkInterop : public ComObject<IDXGIVkInteropSubmission2> {
     
   public:
     
@@ -58,7 +58,7 @@ namespace dxvk {
             ID3D11Texture2D**            ppTexture2D);
     
     HRESULT STDMETHODCALLTYPE EnqueueExternalBatch(
-      const DxvkExternalBatch* pBatch);
+      const DxvkExternalBatch* pBatch, uint32_t* pDepth);
 
   private:
     

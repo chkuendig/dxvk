@@ -85,19 +85,20 @@ namespace dxvk {
   }
 
 
-  VkResult DxvkSubmissionQueue::enqueueExternal(const DxvkExternalBatch& batch) {
+  VkResult DxvkSubmissionQueue::enqueueExternal(const DxvkExternalBatch& batch, uint32_t& depth) {
     std::lock_guard<dxvk::mutex> lock(m_mutex);
 
     if (m_stopped.load() || m_lastError.load() != VK_SUCCESS)
       return VK_ERROR_DEVICE_LOST;
 
-    if (m_externalCount == MaxExternalBatches)
+    depth = m_externalDepth.count();
+    if (m_externalDepth.full())
       return VK_NOT_READY;
 
     // Allocate the FIFO slot before taking ownership of the payload.
     m_submitQueue.emplace();
     m_submitQueue.back().external = DxvkExternalWork(batch);
-    m_externalCount++;
+    depth = m_externalDepth.admitted();
     m_appendCond.notify_all();
     return VK_SUCCESS;
   }
@@ -222,9 +223,9 @@ namespace dxvk {
             }
           }
 
-          // Later FIFO entries can rely on the release/acquire. Once its
-          // submission or completion marker fails, stop feeding that queue.
-          if (entry.result != VK_SUCCESS)
+          // A local decline submits nothing and leaves the DXVK device live.
+          // Real Vulkan submit and completion-marker failures still stop it.
+          if (externalSubmissionFailed(entry.result))
             m_lastError.store(VK_ERROR_DEVICE_LOST);
         } else if (entry.present.presenter != nullptr) {
           if (entry.latency.tracker)
@@ -265,9 +266,10 @@ namespace dxvk {
         if (doForward) {
           m_finishQueue.push(std::move(entry));
         } else {
-          Logger::err(str::format("DxvkSubmissionQueue: Command submission failed: ", entry.result));
+          if (!external || entry.result != DxvkExternalDeclined)
+            Logger::err(str::format("DxvkSubmissionQueue: Command submission failed: ", entry.result));
           if (external) {
-            m_externalCount--;
+            m_externalDepth.retired();
             m_finishCond.notify_all();
           }
           else {
@@ -363,7 +365,7 @@ namespace dxvk {
       lock.lock();
       m_finishQueue.pop();
       if (external)
-        m_externalCount--;
+        m_externalDepth.retired();
       m_finishCond.notify_all();
       lock.unlock();
 
